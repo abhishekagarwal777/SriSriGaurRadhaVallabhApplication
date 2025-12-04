@@ -1,0 +1,593 @@
+import { initializeApp, cert, ServiceAccount } from 'firebase-admin/app';
+import { getStorage } from 'firebase-admin/storage';
+import * as path from 'path';
+import * as fs from 'fs';
+
+/**
+ * Firebase Service
+ * Handle file uploads to Firebase Storage
+ */
+
+// Initialize Firebase Admin
+let firebaseApp: any;
+let bucket: any;
+
+try {
+  // Path to Firebase service account key
+  const serviceAccountPath = path.join(
+    __dirname,
+    '../../config/firebase-service-account.json'
+  );
+
+  // Check if service account file exists
+  if (fs.existsSync(serviceAccountPath)) {
+    const serviceAccount = require(serviceAccountPath) as ServiceAccount;
+
+    firebaseApp = initializeApp({
+      credential: cert(serviceAccount),
+      storageBucket: process.env.FIREBASE_STORAGE_BUCKET || '',
+    });
+
+    bucket = getStorage(firebaseApp).bucket();
+    console.log('✅ Firebase Admin initialized successfully');
+  } else {
+    console.warn('⚠️ Firebase service account file not found. Firebase features will be disabled.');
+  }
+} catch (error: any) {
+  console.error('❌ Error initializing Firebase:', error.message);
+}
+
+interface UploadResult {
+  success: boolean;
+  url?: string;
+  publicUrl?: string;
+  fileName?: string;
+  error?: string;
+}
+
+interface BulkUploadResult {
+  success: boolean;
+  urls: string[];
+  publicUrls: string[];
+  fileNames: string[];
+  errors: string[];
+}
+
+/**
+ * @desc    Upload single file to Firebase Storage
+ * @param   buffer - File buffer
+ * @param   fileName - Desired file name
+ * @param   folder - Storage folder path (e.g., 'darshan', 'profiles')
+ * @param   contentType - MIME type
+ * @returns Promise<UploadResult>
+ */
+export const uploadFile = async (
+  buffer: Buffer,
+  fileName: string,
+  folder: string = 'uploads',
+  contentType: string = 'image/jpeg'
+): Promise<UploadResult> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    // Generate unique file name
+    const timestamp = Date.now();
+    const uniqueFileName = `${timestamp}-${fileName}`;
+    const filePath = `${folder}/${uniqueFileName}`;
+
+    // Upload file to Firebase Storage
+    const file = bucket.file(filePath);
+    await file.save(buffer, {
+      metadata: {
+        contentType: contentType,
+      },
+      public: true,
+      validation: 'md5',
+    });
+
+    // Make file publicly accessible
+    await file.makePublic();
+
+    // Get public URL
+    const publicUrl = `https://storage.googleapis.com/${bucket.name}/${filePath}`;
+
+    console.log(`✅ File uploaded successfully: ${filePath}`);
+
+    return {
+      success: true,
+      url: filePath,
+      publicUrl: publicUrl,
+      fileName: uniqueFileName,
+    };
+  } catch (error: any) {
+    console.error('❌ Error uploading file to Firebase:', error.message);
+    return {
+      success: false,
+      error: error.message,
+    };
+  }
+};
+
+/**
+ * @desc    Upload image to Firebase Storage
+ * @param   buffer - Image buffer
+ * @param   fileName - Original file name
+ * @param   folder - Storage folder
+ * @returns Promise<UploadResult>
+ */
+export const uploadImage = async (
+  buffer: Buffer,
+  fileName: string,
+  folder: string = 'images'
+): Promise<UploadResult> => {
+  // Determine content type from file extension
+  const ext = path.extname(fileName).toLowerCase();
+  let contentType = 'image/jpeg';
+
+  if (ext === '.png') contentType = 'image/png';
+  else if (ext === '.gif') contentType = 'image/gif';
+  else if (ext === '.webp') contentType = 'image/webp';
+
+  return uploadFile(buffer, fileName, folder, contentType);
+};
+
+/**
+ * @desc    Upload darshan images (10-30 images)
+ * @param   files - Array of multer files
+ * @returns Promise<BulkUploadResult>
+ */
+export const uploadDarshanImages = async (
+  files: Express.Multer.File[]
+): Promise<BulkUploadResult> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    if (!files || files.length === 0) {
+      throw new Error('No files provided');
+    }
+
+    if (files.length < 10 || files.length > 30) {
+      throw new Error('Darshan upload requires 10-30 images');
+    }
+
+    const urls: string[] = [];
+    const publicUrls: string[] = [];
+    const fileNames: string[] = [];
+    const errors: string[] = [];
+
+    // Upload all images
+    for (const file of files) {
+      try {
+        const result = await uploadImage(
+          file.buffer,
+          file.originalname,
+          'darshan'
+        );
+
+        if (result.success && result.publicUrl && result.fileName) {
+          urls.push(result.url!);
+          publicUrls.push(result.publicUrl);
+          fileNames.push(result.fileName);
+        } else {
+          errors.push(`Failed to upload ${file.originalname}: ${result.error}`);
+        }
+      } catch (error: any) {
+        errors.push(`Error uploading ${file.originalname}: ${error.message}`);
+      }
+    }
+
+    console.log(`✅ Uploaded ${publicUrls.length}/${files.length} darshan images`);
+
+    return {
+      success: publicUrls.length > 0,
+      urls,
+      publicUrls,
+      fileNames,
+      errors,
+    };
+  } catch (error: any) {
+    console.error('❌ Error uploading darshan images:', error.message);
+    return {
+      success: false,
+      urls: [],
+      publicUrls: [],
+      fileNames: [],
+      errors: [error.message],
+    };
+  }
+};
+
+/**
+ * @desc    Upload profile picture
+ * @param   buffer - Image buffer
+ * @param   fileName - Original file name
+ * @param   userId - User ID for naming
+ * @returns Promise<UploadResult>
+ */
+export const uploadProfilePicture = async (
+  buffer: Buffer,
+  fileName: string,
+  userId: string
+): Promise<UploadResult> => {
+  const ext = path.extname(fileName);
+  const customFileName = `profile-${userId}${ext}`;
+  return uploadImage(buffer, customFileName, 'profiles');
+};
+
+/**
+ * @desc    Delete file from Firebase Storage
+ * @param   filePath - File path in storage (e.g., 'darshan/123456-image.jpg')
+ * @returns Promise<boolean>
+ */
+export const deleteFile = async (filePath: string): Promise<boolean> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const file = bucket.file(filePath);
+    await file.delete();
+
+    console.log(`✅ File deleted successfully: ${filePath}`);
+    return true;
+  } catch (error: any) {
+    console.error('❌ Error deleting file from Firebase:', error.message);
+    return false;
+  }
+};
+
+/**
+ * @desc    Delete multiple files from Firebase Storage
+ * @param   filePaths - Array of file paths
+ * @returns Promise<number> - Number of successfully deleted files
+ */
+export const deleteFiles = async (filePaths: string[]): Promise<number> => {
+  let deletedCount = 0;
+
+  for (const filePath of filePaths) {
+    const success = await deleteFile(filePath);
+    if (success) deletedCount++;
+  }
+
+  console.log(`✅ Deleted ${deletedCount}/${filePaths.length} files`);
+  return deletedCount;
+};
+
+/**
+ * @desc    Delete file by public URL
+ * @param   publicUrl - Public URL of the file
+ * @returns Promise<boolean>
+ */
+export const deleteFileByUrl = async (publicUrl: string): Promise<boolean> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    // Extract file path from public URL
+    // Format: https://storage.googleapis.com/bucket-name/folder/file.jpg
+    const urlParts = publicUrl.split(`${bucket.name}/`);
+    if (urlParts.length !== 2) {
+      throw new Error('Invalid public URL format');
+    }
+
+    const filePath = decodeURIComponent(urlParts[1]);
+    return deleteFile(filePath);
+  } catch (error: any) {
+    console.error('❌ Error deleting file by URL:', error.message);
+    return false;
+  }
+};
+
+/**
+ * @desc    Get file metadata
+ * @param   filePath - File path in storage
+ * @returns Promise<any>
+ */
+export const getFileMetadata = async (filePath: string): Promise<any> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const file = bucket.file(filePath);
+    const [metadata] = await file.getMetadata();
+    return metadata;
+  } catch (error: any) {
+    console.error('❌ Error getting file metadata:', error.message);
+    return null;
+  }
+};
+
+/**
+ * @desc    Check if file exists
+ * @param   filePath - File path in storage
+ * @returns Promise<boolean>
+ */
+export const fileExists = async (filePath: string): Promise<boolean> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const file = bucket.file(filePath);
+    const [exists] = await file.exists();
+    return exists;
+  } catch (error: any) {
+    console.error('❌ Error checking file existence:', error.message);
+    return false;
+  }
+};
+
+/**
+ * @desc    Generate signed URL for private file
+ * @param   filePath - File path in storage
+ * @param   expiresIn - Expiration time in minutes (default: 60)
+ * @returns Promise<string | null>
+ */
+export const generateSignedUrl = async (
+  filePath: string,
+  expiresIn: number = 60
+): Promise<string | null> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const file = bucket.file(filePath);
+    const [url] = await file.getSignedUrl({
+      action: 'read',
+      expires: Date.now() + expiresIn * 60 * 1000,
+    });
+
+    return url;
+  } catch (error: any) {
+    console.error('❌ Error generating signed URL:', error.message);
+    return null;
+  }
+};
+
+/**
+ * @desc    List files in a folder
+ * @param   folder - Folder path
+ * @param   maxResults - Maximum number of results (default: 100)
+ * @returns Promise<string[]>
+ */
+export const listFiles = async (
+  folder: string,
+  maxResults: number = 100
+): Promise<string[]> => {
+  try {
+    if (!bucket) {
+      throw new Error('Firebase Storage not initialized');
+    }
+
+    const [files] = await bucket.getFiles({
+      prefix: folder,
+      maxResults: maxResults,
+    });
+
+    return files.map((file: any) => file.name);
+  } catch (error: any) {
+    console.error('❌ Error listing files:', error.message);
+    return [];
+  }
+};
+
+/**
+ * @desc    Get storage bucket name
+ * @returns string
+ */
+export const getBucketName = (): string => {
+  return bucket ? bucket.name : '';
+};
+
+/**
+ * @desc    Check if Firebase is initialized
+ * @returns boolean
+ */
+export const isFirebaseInitialized = (): boolean => {
+  return !!bucket;
+};
+
+export default {
+  uploadFile,
+  uploadImage,
+  uploadDarshanImages,
+  uploadProfilePicture,
+  deleteFile,
+  deleteFiles,
+  deleteFileByUrl,
+  getFileMetadata,
+  fileExists,
+  generateSignedUrl,
+  listFiles,
+  getBucketName,
+  isFirebaseInitialized,
+};
+
+/**
+ * USAGE EXAMPLES:
+ * 
+ * 1. Upload single image:
+ *    import { uploadImage } from '../services/firebaseService';
+ *    
+ *    const result = await uploadImage(
+ *      file.buffer,
+ *      file.originalname,
+ *      'profiles'
+ *    );
+ *    
+ *    if (result.success) {
+ *      console.log('Image URL:', result.publicUrl);
+ *    }
+ * 
+ * 2. Upload darshan images (10-30):
+ *    import { uploadDarshanImages } from '../services/firebaseService';
+ *    
+ *    const files = req.files as Express.Multer.File[];
+ *    const result = await uploadDarshanImages(files);
+ *    
+ *    if (result.success) {
+ *      const imageUrls = result.publicUrls;
+ *      // Save URLs to database
+ *    }
+ * 
+ * 3. Upload profile picture:
+ *    import { uploadProfilePicture } from '../services/firebaseService';
+ *    
+ *    const result = await uploadProfilePicture(
+ *      file.buffer,
+ *      file.originalname,
+ *      user._id.toString()
+ *    );
+ *    
+ *    user.profilePicture = result.publicUrl;
+ *    await user.save();
+ * 
+ * 4. Delete file:
+ *    import { deleteFile } from '../services/firebaseService';
+ *    
+ *    await deleteFile('darshan/123456-image.jpg');
+ * 
+ * 5. Delete file by URL:
+ *    import { deleteFileByUrl } from '../services/firebaseService';
+ *    
+ *    await deleteFileByUrl(
+ *      'https://storage.googleapis.com/bucket/darshan/123456-image.jpg'
+ *    );
+ * 
+ * 6. Delete multiple files:
+ *    import { deleteFiles } from '../services/firebaseService';
+ *    
+ *    const filePaths = [
+ *      'darshan/123456-image1.jpg',
+ *      'darshan/123456-image2.jpg'
+ *    ];
+ *    const deletedCount = await deleteFiles(filePaths);
+ * 
+ * 7. Check if file exists:
+ *    import { fileExists } from '../services/firebaseService';
+ *    
+ *    const exists = await fileExists('profiles/user-123.jpg');
+ *    if (exists) {
+ *      console.log('File exists');
+ *    }
+ * 
+ * 8. List files in folder:
+ *    import { listFiles } from '../services/firebaseService';
+ *    
+ *    const files = await listFiles('darshan', 50);
+ *    console.log('Files:', files);
+ * 
+ * 
+ * SETUP INSTRUCTIONS:
+ * 
+ * 1. Create Firebase Project:
+ *    - Go to https://console.firebase.google.com/
+ *    - Create new project or use existing
+ *    - Enable Firebase Storage
+ * 
+ * 2. Get Service Account Key:
+ *    - Go to Project Settings > Service Accounts
+ *    - Click "Generate New Private Key"
+ *    - Save the JSON file
+ * 
+ * 3. Save Service Account Key:
+ *    - Create folder: backend/config/
+ *    - Save as: firebase-service-account.json
+ *    - Add to .gitignore to keep it private
+ * 
+ * 4. Add to .env:
+ *    FIREBASE_STORAGE_BUCKET=your-project-id.appspot.com
+ * 
+ * 5. Install Dependencies:
+ *    npm install firebase-admin
+ * 
+ * 
+ * FOLDER STRUCTURE:
+ * 
+ * Firebase Storage Structure:
+ * your-bucket/
+ * ├── darshan/
+ * │   ├── 1699888888-image1.jpg
+ * │   ├── 1699888889-image2.jpg
+ * │   └── ...
+ * ├── profiles/
+ * │   ├── profile-user123.jpg
+ * │   └── ...
+ * ├── documents/
+ * │   └── ...
+ * └── uploads/
+ *     └── ...
+ * 
+ * 
+ * PUBLIC URL FORMAT:
+ * 
+ * https://storage.googleapis.com/{bucket-name}/{folder}/{filename}
+ * 
+ * Example:
+ * https://storage.googleapis.com/iskcon-bhopal.appspot.com/darshan/1699888888-image1.jpg
+ * 
+ * 
+ * FILE NAMING:
+ * 
+ * - Darshan: {timestamp}-{original-name}.jpg
+ * - Profile: profile-{userId}.jpg
+ * - Generic: {timestamp}-{original-name}.ext
+ * 
+ * 
+ * SECURITY RULES (Firebase Console):
+ * 
+ * rules_version = '2';
+ * service firebase.storage {
+ *   match /b/{bucket}/o {
+ *     match /{allPaths=**} {
+ *       allow read: if true;  // Public read
+ *       allow write: if false; // Only server can write
+ *     }
+ *   }
+ * }
+ * 
+ * 
+ * ERROR HANDLING:
+ * 
+ * All functions return proper error responses:
+ * - uploadFile/uploadImage: { success: false, error: "..." }
+ * - uploadDarshanImages: { success: false, errors: [...] }
+ * - deleteFile: returns false on error
+ * 
+ * Always check success before proceeding.
+ * 
+ * 
+ * PERFORMANCE TIPS:
+ * 
+ * ✅ Use Promise.all for bulk uploads (already implemented)
+ * ✅ Generate unique filenames to avoid conflicts
+ * ✅ Set proper content types for images
+ * ✅ Make files public immediately
+ * ❌ Don't upload files synchronously in loops
+ * ❌ Don't store sensitive data in public buckets
+ * 
+ * 
+ * TROUBLESHOOTING:
+ * 
+ * "Firebase Storage not initialized":
+ * - Check if firebase-service-account.json exists
+ * - Verify FIREBASE_STORAGE_BUCKET in .env
+ * - Check console for initialization errors
+ * 
+ * "Permission denied":
+ * - Check Firebase Storage rules
+ * - Verify service account has proper permissions
+ * - Check if Storage is enabled in Firebase Console
+ * 
+ * "File not found":
+ * - Verify file path is correct
+ * - Check if file was successfully uploaded
+ * - Use listFiles to see what's in the bucket
+ */

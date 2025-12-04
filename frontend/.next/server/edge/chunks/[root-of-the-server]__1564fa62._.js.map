@@ -1,0 +1,6 @@
+{
+  "version": 3,
+  "sources": [],
+  "sections": [
+    {"offset": {"line": 31, "column": 0}, "map": {"version":3,"sources":["turbopack:///[project]/middleware.ts"],"sourcesContent":["// ✅ middleware.ts in root\nimport { NextResponse } from \"next/server\";\nimport type { NextRequest } from \"next/server\";\nimport { parse } from \"cookie\";\nimport jwt from \"jsonwebtoken\";\n\nexport function middleware(request: NextRequest) {\n  const cookies = parse(request.headers.get(\"cookie\") || \"\");\n  const token = cookies.session_token ?? \"\";\n\n  try {\n    console.log(token);\n    jwt.verify(token, process.env.JWT_SECRET!);\n    return NextResponse.next();\n  } catch {\n    return NextResponse.redirect(new URL(\"/login\", request.url));\n  }\n}\n\nexport const config = {\n  matcher: [\"/dashboard\", \"/admin/:path*\"],\n};\n"],"names":[],"mappings":"AAAA,0BAA0B;;;;;AAC1B;AAAA;AAEA;AACA;;;;AAEO,SAAS,WAAW,OAAoB;IAC7C,MAAM,UAAU,CAAA,GAAA,+IAAA,CAAA,QAAK,AAAD,EAAE,QAAQ,OAAO,CAAC,GAAG,CAAC,aAAa;IACvD,MAAM,QAAQ,QAAQ,aAAa,IAAI;IAEvC,IAAI;QACF,QAAQ,GAAG,CAAC;QACZ,6IAAA,CAAA,UAAG,CAAC,MAAM,CAAC,OAAO,QAAQ,GAAG,CAAC,UAAU;QACxC,OAAO,6LAAA,CAAA,eAAY,CAAC,IAAI;IAC1B,EAAE,OAAM;QACN,OAAO,6LAAA,CAAA,eAAY,CAAC,QAAQ,CAAC,IAAI,IAAI,UAAU,QAAQ,GAAG;IAC5D;AACF;AAEO,MAAM,SAAS;IACpB,SAAS;QAAC;QAAc;KAAgB;AAC1C"}}]
+}
