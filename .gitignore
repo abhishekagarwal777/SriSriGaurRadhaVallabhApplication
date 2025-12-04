@@ -40,3 +40,4 @@ backend/uploads/*
 
 # Build
 *.tsbuildinfo
+frontend/.next/
